@@ -1,0 +1,27 @@
+version: '3.8'
+
+services:
+  gh-stats-notifier:
+    image: ghcr.io/emanuelefumagalli/gh-stats-notifier:latest
+    container_name: gh-stats-notifier
+    environment:
+      # Required: Set your repository (format: owner/repo)
+      - GITHUB_REPO=emanuelefumagalli/your-repo
+      
+      # Required: Set your Telegram bot token
+      - TELEGRAM_BOT_TOKEN=your_bot_token_here
+      
+      # Required: Set your Telegram chat ID
+      - TELEGRAM_CHAT_ID=your_chat_id_here
+      
+      # Optional: GitHub token for higher rate limits
+      - GITHUB_TOKEN=your_github_token_here
+      
+      # Optional: Check interval in minutes (default: 10)
+      - CHECK_INTERVAL_MINUTES=10
+    
+    volumes:
+      # Persist state across container restarts
+      - ./data:/data
+    
+    restart: unless-stopped
