@@ -31,6 +31,20 @@ type Config struct {
 	CheckInterval  time.Duration
 	StateFile      string
 	APIStateFile   string
+	OllamaURL      string
+	OllamaModel    string
+	UseOllama      bool
+	UseAPIStats    bool
+}
+
+type OllamaRequest struct {
+	Model  string `json:"model"`
+	Prompt string `json:"prompt"`
+	Stream bool   `json:"stream"`
+}
+
+type OllamaResponse struct {
+	Response string `json:"response"`
 }
 
 type APIStats struct {
@@ -48,6 +62,10 @@ func loadConfig() (*Config, error) {
 		TelegramChatID: os.Getenv("TELEGRAM_CHAT_ID"),
 		StateFile:      getEnvWithDefault("STATE_FILE", "data/state.txt"),
 		APIStateFile:   getEnvWithDefault("API_STATE_FILE", "data/api_state.json"),
+		OllamaURL:      getEnvWithDefault("OLLAMA_URL", "http://localhost:11434"),
+		OllamaModel:    getEnvWithDefault("OLLAMA_MODEL", "llama3.2:3b"),
+		UseOllama:      getEnvWithDefault("USE_OLLAMA", "false") == "true",
+		UseAPIStats:    getEnvWithDefault("USE_API_STATS", "false") == "true",
 	}
 
 	// Parse check interval (default 10 minutes)
@@ -167,13 +185,13 @@ func savePreviousStars(stateFile string, stars int) error {
 	// Ensure directory exists
 	dir := stateFile[:len(stateFile)-len("/state.txt")]
 	if dir != "" && dir != stateFile {
-		if err := os.MkdirAll(dir, 0755); err != nil {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return fmt.Errorf("failed to create state directory: %w", err)
 		}
 	}
 
 	data := []byte(strconv.Itoa(stars))
-	if err := os.WriteFile(stateFile, data, 0644); err != nil {
+	if err := os.WriteFile(stateFile, data, 0o644); err != nil {
 		return fmt.Errorf("failed to write state file: %w", err)
 	}
 
@@ -207,6 +225,20 @@ func checkAndNotify(config *Config) error {
 			"Current: %d ⭐️\n"+
 			"Increase: +%d 🎉",
 			config.GitHubRepo, previousStars, currentStars, diff)
+
+		// Add AI insight if enabled
+		if config.UseOllama {
+			percentIncrease := float64(diff) / float64(previousStars) * 100
+			aiPrompt := fmt.Sprintf("Your GitHub repository '%s' just gained %d new stars (%.1f%% increase from %d to %d). "+
+				"Generate a short, enthusiastic one-liner (max 15 words) celebrating this achievement. Keep it natural and engaging.",
+				config.GitHubRepo, diff, percentIncrease, previousStars, currentStars)
+
+			if insight, err := generateOllamaInsight(config, aiPrompt); err != nil {
+				log.Printf("Warning: failed to generate AI insight: %v", err)
+			} else if insight != "" {
+				message += "\n\n💡 " + insight
+			}
+		}
 
 		log.Printf("Stars increased from %d to %d! Sending notification...", previousStars, currentStars)
 		if err := sendTelegramMessage(config, message); err != nil {
@@ -253,7 +285,6 @@ func getAPIStats() (*APIStats, error) {
 	}
 
 	return &stats, nil
-
 }
 
 func loadPreviousAPIStats(stateFile string) (*APIStats, error) {
@@ -285,7 +316,7 @@ func savePreviousAPIStats(stateFile string, stats *APIStats) error {
 
 	if lastSlash != -1 {
 		dir := stateFile[:lastSlash]
-		if err := os.MkdirAll(dir, 0755); err != nil {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return fmt.Errorf("failed to create state directory: %w", err)
 		}
 	}
@@ -295,7 +326,7 @@ func savePreviousAPIStats(stateFile string, stats *APIStats) error {
 		return fmt.Errorf("failed to marshal API stats: %w", err)
 	}
 
-	if err := os.WriteFile(stateFile, data, 0644); err != nil {
+	if err := os.WriteFile(stateFile, data, 0o644); err != nil {
 		return fmt.Errorf("failed to write API state file: %w", err)
 	}
 
@@ -364,6 +395,20 @@ func checkAndNotifyAPIStats(config *Config) error {
 			"Request Count: %d",
 			current.Date, deltaIPs, current.UniqueIPs, deltaRepos, current.UniqueRepos, current.RequestCount)
 
+		// Add AI insight if enabled
+		if config.UseOllama {
+			aiPrompt := fmt.Sprintf("Your API had the following activity on %s: %d total requests from %d unique IPs across %d repositories. "+
+				"You had +%d new IPs and +%d new repositories accessing your API today. "+
+				"Generate a short, professional one-liner (max 20 words) summarizing the significance of this activity.",
+				current.Date, current.RequestCount, current.UniqueIPs, current.UniqueRepos, deltaIPs, deltaRepos)
+
+			if insight, err := generateOllamaInsight(config, aiPrompt); err != nil {
+				log.Printf("Warning: failed to generate API insight: %v", err)
+			} else if insight != "" {
+				message += "\n\n💡 " + insight
+			}
+		}
+
 		log.Printf("API Stats significant change detected. IPs +%d, Repos +%d. Sending...", deltaIPs, deltaRepos)
 		if err := sendTelegramMessage(config, message); err != nil {
 			return fmt.Errorf("failed to send API telegram notification: %w", err)
@@ -377,6 +422,50 @@ func checkAndNotifyAPIStats(config *Config) error {
 	}
 
 	return nil
+}
+
+func generateOllamaInsight(config *Config, prompt string) (string, error) {
+	if !config.UseOllama {
+		return "", nil
+	}
+
+	url := fmt.Sprintf("%s/api/generate", config.OllamaURL)
+
+	reqBody := OllamaRequest{
+		Model:  config.OllamaModel,
+		Prompt: prompt,
+		Stream: false,
+	}
+
+	jsonData, err := json.Marshal(reqBody)
+	if err != nil {
+		return "", fmt.Errorf("failed to marshal ollama request: %w", err)
+	}
+
+	req, err := http.NewRequest("POST", url, bytes.NewBuffer(jsonData))
+	if err != nil {
+		return "", fmt.Errorf("failed to create ollama request: %w", err)
+	}
+
+	req.Header.Set("Content-Type", "application/json")
+
+	client := &http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("failed to connect to ollama: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("ollama returned status %d", resp.StatusCode)
+	}
+
+	var ollamaResp OllamaResponse
+	if err := json.NewDecoder(resp.Body).Decode(&ollamaResp); err != nil {
+		return "", fmt.Errorf("failed to decode ollama response: %w", err)
+	}
+
+	return ollamaResp.Response, nil
 }
 
 func main() {
@@ -395,12 +484,18 @@ func main() {
 	log.Printf("Monitoring repository: %s", config.GitHubRepo)
 	log.Printf("Check interval: %v", config.CheckInterval)
 
+	if config.UseOllama {
+		log.Printf("Ollama integration enabled: %s (model: %s)", config.OllamaURL, config.OllamaModel)
+	}
+
 	// Initial check
 	if err := checkAndNotify(config); err != nil {
 		log.Printf("Error during initial check: %v", err)
 	}
-	if err := checkAndNotifyAPIStats(config); err != nil {
-		log.Printf("Error during initial API check: %v", err)
+	if config.UseAPIStats {
+		if err := checkAndNotifyAPIStats(config); err != nil {
+			log.Printf("Error during initial API check: %v", err)
+		}
 	}
 
 	// Set up ticker for periodic checks
@@ -413,8 +508,10 @@ func main() {
 		if err := checkAndNotify(config); err != nil {
 			log.Printf("Error during check: %v", err)
 		}
-		if err := checkAndNotifyAPIStats(config); err != nil {
-			log.Printf("Error during API check: %v", err)
+		if config.UseAPIStats {
+			if err := checkAndNotifyAPIStats(config); err != nil {
+				log.Printf("Error during API check: %v", err)
+			}
 		}
 	}
 }

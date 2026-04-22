@@ -19,6 +19,9 @@ services:
       
       # Optional: Check interval in minutes (default: 10)
       - CHECK_INTERVAL_MINUTES=10
+      
+      # Optional: Ollama URL
+      - OLLAMA_URL=http://host.docker.internal:11434
     
     volumes:
       # Persist state across container restarts
